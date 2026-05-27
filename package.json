@@ -25,11 +25,15 @@
   },
   "homepage": "https://github.com/ronilsonalves/ghost-cloudflare-r2-storage#readme",
   "dependencies": {
-    "aws-sdk": "^2.1397.0",
-    "ghost-storage-base": "^1.0.0"
+    "@aws-sdk/client-s3": "^3.1054.0",
+    "ghost-storage-base": "^1.1.2"
   },
   "bundledDependencies": [
-    "aws-sdk",
+    "@aws-sdk/client-s3",
+    "ghost-storage-base"
+  ],
+  "bundleDependencies": [
+    "@aws-sdk/client-s3",
     "ghost-storage-base"
   ]
 }
