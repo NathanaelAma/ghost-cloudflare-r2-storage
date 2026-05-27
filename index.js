@@ -1,10 +1,97 @@
-const StorageBase = require('ghost-storage-base');
 const fs = require('fs');
-const S3 = require('aws-sdk/clients/s3');
+const path = require('path');
+const {Readable} = require('stream');
+const StorageBase = require('ghost-storage-base');
+const {
+    DeleteObjectCommand,
+    GetObjectCommand,
+    HeadObjectCommand,
+    PutObjectCommand,
+    S3Client
+} = require('@aws-sdk/client-s3');
 
+function stripTrailingSlashes(value = '') {
+    return value.replace(/\/+$/, '');
+}
+
+function normalizeEndpoint(endpoint = '') {
+    if (!endpoint) {
+        return endpoint;
+    }
+
+    const endpointWithoutTrailingSlash = stripTrailingSlashes(endpoint);
+
+    if (/^https?:\/\//i.test(endpointWithoutTrailingSlash)) {
+        return endpointWithoutTrailingSlash;
+    }
+
+    return `https://${endpointWithoutTrailingSlash}`;
+}
+
+function toObjectKey(value = '') {
+    if (!value) {
+        return '';
+    }
+
+    try {
+        return new URL(value).pathname.replace(/^\/+/, '');
+    } catch {
+        return value.replace(/^\/+/, '');
+    }
+}
+
+function toNodeReadableStream(body) {
+    if (!body) {
+        return null;
+    }
+
+    if (typeof body.pipe === 'function') {
+        return body;
+    }
+
+    if (typeof body.transformToWebStream === 'function') {
+        return Readable.fromWeb(body.transformToWebStream());
+    }
+
+    return null;
+}
+
+async function bodyToBuffer(body) {
+    if (!body) {
+        return Buffer.alloc(0);
+    }
+
+    if (Buffer.isBuffer(body)) {
+        return body;
+    }
+
+    if (body instanceof Uint8Array) {
+        return Buffer.from(body);
+    }
+
+    if (typeof body === 'string') {
+        return Buffer.from(body);
+    }
+
+    if (typeof body.transformToByteArray === 'function') {
+        const bytes = await body.transformToByteArray();
+        return Buffer.from(bytes);
+    }
+
+    const stream = toNodeReadableStream(body);
+    if (!stream) {
+        throw new Error('S3 response body is not readable');
+    }
+
+    const chunks = [];
+    for await (const chunk of stream) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+
+    return Buffer.concat(chunks);
+}
 
 class Storage extends StorageBase {
-
     constructor(config = {}) {
         super(config);
         const {
@@ -12,85 +99,96 @@ class Storage extends StorageBase {
             endpoint,
             accessKeyId,
             secretAccessKey,
-            publicDomain
+            publicDomain,
+            region = 'auto'
         } = config;
 
         this.bucket = bucket;
-        this.endpoint = endpoint;
+        this.endpoint = normalizeEndpoint(endpoint);
         this.accessKeyId = accessKeyId;
         this.secretAccessKey = secretAccessKey;
-        this.signatureVersion = 'v4';
-        this.domain = publicDomain;
+        this.domain = stripTrailingSlashes(publicDomain || this.endpoint);
 
-        this.s3 = new S3({
+        this.s3 = new S3Client({
             endpoint: this.endpoint,
-            accessKeyId: this.accessKeyId,
-            secretAccessKey: this.secretAccessKey,
-            signatureVersion: this.signatureVersion,
+            region,
+            credentials: {
+                accessKeyId: this.accessKeyId,
+                secretAccessKey: this.secretAccessKey
+            }
         });
-    };
-
-    exists(filename) {
-        return s3.headObject({
-            Bucket: this.bucket,
-            Key: filename
-        }).promise()
-            .then(() => true)
-            .catch(() => false);
     }
 
-    async save(image) {
-        const now = new Date();
-        const fileKey = `content/uploads/${now.getFullYear()}/${now.getMonth() + 1}/${now.getDate()}/${image.name}`;
+    async exists(filename, targetDir = '') {
+        const objectKey = targetDir ? path.posix.join(targetDir, filename) : filename;
 
-        return fs.promises.readFile(image.path)
-            .then(async (buffer) => {
-                const params = {
-                    ACL: 'public-read',
-                    Bucket: this.bucket,
-                    Key: fileKey,
-                    Body: buffer,
-                    ContentType: image.type,
-                    CacheControl: 'max-age=31536000'
-                };
-
-                await this.s3.putObject(params).promise();
-                return `${this.domain}/${fileKey}`;
-            });
-    }
-
-    serve() {
-        return (req, res, next) => {
-            const params = {
-                Bucket: this.bucket,
-                Key: req.path.replace(/^\//, '')
-            };
-
-            return this.s3.getObject(params)
-                .createReadStream()
-                .on('error', next())
-                .pipe(res);
-        };
-    };
-
-    async delete(fileName) {
         try {
-            await this.s3.deleteObject({
+            await this.s3.send(new HeadObjectCommand({
                 Bucket: this.bucket,
-                Key: fileName
-            }).promise();
+                Key: toObjectKey(objectKey)
+            }));
             return true;
         } catch {
             return false;
         }
     }
 
-    async read(options) {
-        return this.s3.getObject({
-            Bucket: options.bucket,
-            Key: options.path
-        }).promise()
-            .then((data) => data.Body);
+    async save(image) {
+        const now = new Date();
+        const fileKey = `content/uploads/${now.getFullYear()}/${now.getMonth() + 1}/${now.getDate()}/${image.name}`;
+        const buffer = await fs.promises.readFile(image.path);
+
+        await this.s3.send(new PutObjectCommand({
+            Bucket: this.bucket,
+            Key: fileKey,
+            Body: buffer,
+            ContentType: image.type,
+            CacheControl: 'max-age=31536000'
+        }));
+
+        return `${this.domain}/${fileKey}`;
+    }
+
+    serve() {
+        return async (req, res, next) => {
+            try {
+                const response = await this.s3.send(new GetObjectCommand({
+                    Bucket: this.bucket,
+                    Key: toObjectKey(req.path)
+                }));
+                const stream = toNodeReadableStream(response.Body);
+
+                if (!stream) {
+                    throw new Error('S3 response body is not streamable');
+                }
+
+                stream.on('error', next);
+                stream.pipe(res);
+            } catch (error) {
+                next(error);
+            }
+        };
+    }
+
+    async delete(fileName) {
+        try {
+            await this.s3.send(new DeleteObjectCommand({
+                Bucket: this.bucket,
+                Key: toObjectKey(fileName)
+            }));
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    async read(options = {}) {
+        const response = await this.s3.send(new GetObjectCommand({
+            Bucket: options.bucket || this.bucket,
+            Key: toObjectKey(options.path || options.key)
+        }));
+
+        return bodyToBuffer(response.Body);
     }
 }
 

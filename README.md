@@ -42,10 +42,11 @@ Add the storage json object to your `config.env.json`'s Ghost installation.
     "active": "ghost-cloudflare-r2-storage",
     "ghost-cloudflare-r2-storage": {
         "bucket": "<YOUR_BUCKET_NAME>",
-        "endpoint": "<YOUR_ACCOUNT_ID>.r2.cloudflarestorage.com",
+        "endpoint": "https://<YOUR_ACCOUNT_ID>.r2.cloudflarestorage.com",
         "accessKeyId": "<YOUR_ACCESS_KEY_ID>",
         "secretAccessKey": "<YOUR_SECRET_ACCESS_KEY>",
-        "publicDomain": "https://subdomaintohostfiles.yourdomain.com"
+        "publicDomain": "https://subdomaintohostfiles.yourdomain.com",
+        "region": "auto"
     }
 }
 ```
@@ -57,9 +58,11 @@ ghost restart
 
 Note 1: The `publicDomain` is required, if you don't provide it, the adapter will use the `endpoint` value that isn't public accessible and will cause the images to not load.
 
-Note 2: Don't add the `https://` to the `endpoint` value.
+Note 2: `endpoint` accepts values with or without `https://`. The adapter normalizes both formats.
 
-Note 3: Don't add at the end of the `endpoint` and `publicDomain` value the `/` character.
+Note 3: `region` is optional and defaults to `auto` (recommended for Cloudflare R2).
+
+Note 4: You can provide `endpoint` and `publicDomain` with or without trailing `/` and the adapter will normalize them.
 
 ## FAQ's
 ### **Q:** I'm facing a permission error when I try to restart Ghost after configure the adapter. What should I do?
