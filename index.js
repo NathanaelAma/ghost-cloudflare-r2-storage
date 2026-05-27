@@ -34,7 +34,8 @@ function toObjectKey(value = '') {
     }
 
     try {
-        return new URL(value).pathname.replace(/^\/+/, '');
+        const url = value.startsWith('//') ? new URL(`https:${value}`) : new URL(value);
+        return url.pathname.replace(/^\/+/, '');
     } catch {
         return value.replace(/^\/+/, '');
     }
@@ -165,6 +166,10 @@ class Storage extends StorageBase {
                 stream.on('error', next);
                 stream.pipe(res);
             } catch (error) {
+                if (error.name === 'NoSuchKey' || error.name === 'NotFound' || error.$metadata?.httpStatusCode === 404) {
+                    return next();
+                }
+
                 next(error);
             }
         };
